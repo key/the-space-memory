@@ -67,7 +67,7 @@ jobs:
       - name: Check for mise warnings
         run: |
           output=$(mise install 2>&1 || true)
-          if echo "$output" | grep -qi "WARN"; then
+          if grep -qi "WARN" <<<"$output"; then
             echo "::error::mise produced warnings:"
             echo "$output" | grep -i "WARN"
             exit 1

@@ -33,7 +33,7 @@ jobs:
         run: |
           # Read title/body from env (never interpolate untrusted PR text into
           # the script) and grep for the breaking markers.
-          if printf '%s' "$TITLE" | grep -qE '^[a-z]+(\([^)]*\))?!:' \
-            || printf '%s' "$BODY" | grep -qE 'BREAKING[ -]CHANGE'; then
+          if grep -qE '^[a-z]+(\([^)]*\))?!:' <<<"$TITLE" \
+            || grep -qE 'BREAKING[ -]CHANGE' <<<"$BODY"; then
             gh pr edit "$PR" --repo "$REPO" --add-label breaking
           fi
