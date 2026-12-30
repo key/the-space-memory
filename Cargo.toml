@@ -57,7 +57,7 @@ tempfile = "3"
 
 [dev-dependencies]
 rcgen = "0.14"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serial_test = "4"
 criterion = { version = "0.8", default-features = false }
 proc-macro2 = { version = "1.0.106", features = ["span-locations"] }
