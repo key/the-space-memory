@@ -45,6 +45,7 @@ instead of hundreds of milliseconds for a real query.
 ### Prerequisites
 
 - `tsmd` running with embedder ready (`tsm start` and verify via `tsm status`)
+
 - The standard testdata corpus indexed:
 
   ```bash

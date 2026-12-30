@@ -73,7 +73,20 @@ jobs:
       # vector backfill moments earlier. Compiling here, before the daemon
       # exists, removes the contention window entirely.
       - name: Pre-build record_metrics bench
-        run: cargo bench --features bench-counters --bench record_metrics --no-run
+        run: |
+          # Ask cargo where it put the binary instead of globbing the target
+          # directory: that layout is internal to cargo and changes between
+          # releases, while `executable` in the JSON messages is stable.
+          BIN=$(cargo bench --features bench-counters --bench record_metrics \
+            --no-run --message-format=json-render-diagnostics |
+            jq -r 'select(.reason == "compiler-artifact"
+                          and .target.name == "record_metrics")
+                   | .executable // empty')
+          if [ ! -x "$BIN" ]; then
+            echo "::error::cargo reported no record_metrics executable (got: '$BIN')"
+            exit 1
+          fi
+          echo "RECORD_METRICS_BIN=$BIN" >> "$GITHUB_ENV"
 
       - name: Cache ruri-v3-30m model
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -118,8 +131,8 @@ jobs:
           for _ in $(seq 1 90); do
             out=$(tsm status)
             echo "$out"
-            if echo "$out" | grep -qE "Embedder:\s+running" &&
-               echo "$out" | grep -qE "Vectors:\s+[1-9][0-9]*/[1-9][0-9]*\s+\(100%\)"; then
+            if grep -qE "Embedder:\s+running" <<<"$out" &&
+               grep -qE "Vectors:\s+[1-9][0-9]*/[1-9][0-9]*\s+\(100%\)" <<<"$out"; then
               exit 0
             fi
             sleep 2
@@ -138,18 +151,7 @@ jobs:
         # so cargo never touches CWD for this step. See the CWD note atop
         # benches/record_metrics.rs.
         working-directory: tests/e2e/testdata
-        run: |
-          DEPS="${{ github.workspace }}/target/release/deps"
-          # cargo names these files itself, so the non-alphanumeric filenames
-          # SC2010 warns about cannot occur here, and the newest-first ordering
-          # `ls -t` provides has no concise glob equivalent.
-          # shellcheck disable=SC2010
-          BIN=$(ls -t "$DEPS"/record_metrics-* 2>/dev/null | grep -v '\.d$' | head -1)
-          if [ -z "$BIN" ]; then
-            echo "::error::record_metrics binary not found — did the pre-build step run?"
-            exit 1
-          fi
-          "$BIN" > "${{ runner.temp }}/current.json"
+        run: '"$RECORD_METRICS_BIN" > "${{ runner.temp }}/current.json"'
         env:
           TSM_BENCH_ENV: ubuntu-latest-cpu
 
@@ -216,7 +218,20 @@ jobs:
       # vector backfill moments earlier. Compiling here, before the daemon
       # exists, removes the contention window entirely.
       - name: Pre-build record_metrics bench
-        run: cargo bench --features bench-counters --bench record_metrics --no-run
+        run: |
+          # Ask cargo where it put the binary instead of globbing the target
+          # directory: that layout is internal to cargo and changes between
+          # releases, while `executable` in the JSON messages is stable.
+          BIN=$(cargo bench --features bench-counters --bench record_metrics \
+            --no-run --message-format=json-render-diagnostics |
+            jq -r 'select(.reason == "compiler-artifact"
+                          and .target.name == "record_metrics")
+                   | .executable // empty')
+          if [ ! -x "$BIN" ]; then
+            echo "::error::cargo reported no record_metrics executable (got: '$BIN')"
+            exit 1
+          fi
+          echo "RECORD_METRICS_BIN=$BIN" >> "$GITHUB_ENV"
 
       - name: Cache ruri-v3-30m model
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -261,8 +276,8 @@ jobs:
           for _ in $(seq 1 90); do
             out=$(tsm status)
             echo "$out"
-            if echo "$out" | grep -qE "Embedder:\s+running" &&
-               echo "$out" | grep -qE "Vectors:\s+[1-9][0-9]*/[1-9][0-9]*\s+\(100%\)"; then
+            if grep -qE "Embedder:\s+running" <<<"$out" &&
+               grep -qE "Vectors:\s+[1-9][0-9]*/[1-9][0-9]*\s+\(100%\)" <<<"$out"; then
               exit 0
             fi
             sleep 2
@@ -275,18 +290,7 @@ jobs:
         # why this invokes the pre-built binary directly instead of
         # `cargo bench --manifest-path <elsewhere>`.
         working-directory: tests/e2e/testdata
-        run: |
-          DEPS="${{ github.workspace }}/target/release/deps"
-          # cargo names these files itself, so the non-alphanumeric filenames
-          # SC2010 warns about cannot occur here, and the newest-first ordering
-          # `ls -t` provides has no concise glob equivalent.
-          # shellcheck disable=SC2010
-          BIN=$(ls -t "$DEPS"/record_metrics-* 2>/dev/null | grep -v '\.d$' | head -1)
-          if [ -z "$BIN" ]; then
-            echo "::error::record_metrics binary not found — did the pre-build step run?"
-            exit 1
-          fi
-          "$BIN" > "${{ github.workspace }}/benches/baseline.json"
+        run: '"$RECORD_METRICS_BIN" > "${{ github.workspace }}/benches/baseline.json"'
         env:
           TSM_BENCH_ENV: ubuntu-latest-cpu
 
