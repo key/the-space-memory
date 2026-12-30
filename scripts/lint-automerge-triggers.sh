@@ -33,7 +33,7 @@ fi
 
 # in_list <needle> <newline-delimited haystack>
 in_list() {
-    printf '%s\n' "$2" | grep -Fxq -- "$1"
+    grep -Fxq -- "$1" <<<"$2"
 }
 
 # The trigger list is a single-line flow sequence: `workflows: [CI, Lint, ...]`.

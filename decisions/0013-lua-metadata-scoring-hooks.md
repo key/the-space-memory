@@ -129,6 +129,7 @@ end
 
 - 各 `score` スクリプトは**係数（数値）**を返し、チェーンは**積**で合成する。
   戻り値は**有限かつ非負の数値**でなければならない（バリデーションは後述）。
+
 - core の最終スコアは次に置き換える:
 
   ```text
@@ -139,6 +140,7 @@ end
   フックが供給する。デフォルト同梱の `score/10-default.lua` が現状の
   `time_decay` × `status_penalty` を再現する（語彙は現状どおり
   `superseded=0.2 / rejected=dropped=0.3 / outdated=0.4 / その他=1.0`）。
+
 - core が Lua へ渡すプリミティブは `decay()` / `today()` 程度に絞る。
   DB / FS / embedder / ネットワークへのアクセスは遮断する（ADR-0007 の embed 直列契約と
   daemon の DB 所有権を侵さない）。

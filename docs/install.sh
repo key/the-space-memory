@@ -85,7 +85,7 @@ resolve_tag() {
     response=$(curl -fsSL --proto '=https' --tlsv1.2 \
         "https://api.github.com/repos/${REPO}/releases/latest") \
         || fatal "failed to reach GitHub API — check your network connection"
-    if printf '%s' "${response}" | grep -q '"message"'; then
+    if grep -q '"message"' <<<"${response}"; then
         local api_msg
         api_msg=$(printf '%s' "${response}" | grep -oE '"message": *"[^"]+"' | head -n1 || true)
         fatal "GitHub API returned an error (${api_msg:-unknown}) — set TSM_VERSION to bypass"
