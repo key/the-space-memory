@@ -1,5 +1,8 @@
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -155,20 +158,78 @@ impl DaemonResponse {
     }
 }
 
+// ─── Heartbeats ───────────────────────────────────────────────────
+
+/// How long the client waits without receiving anything before giving up.
+/// Every frame from the daemon, heartbeats included, restarts the wait.
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// How often the daemon reports that a write request is still running. Must
+/// stay well below [`RESPONSE_TIMEOUT`].
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Sent by the daemon, zero or more times, ahead of the final response to a
+/// long-running request.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+pub struct Heartbeat {
+    pub elapsed_secs: u64,
+    /// `(current, total)` files, once the request has reported any.
+    pub progress: Option<(usize, usize)>,
+}
+
+/// Any message the daemon sends to a client.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum ServerFrame {
+    Heartbeat { heartbeat: Heartbeat },
+    Response(DaemonResponse),
+}
+
+/// The daemon sent nothing for the whole timeout.
+#[derive(Debug)]
+pub struct ResponseTimeout {
+    timeout: Duration,
+    long_running: bool,
+}
+
+impl std::fmt::Display for ResponseTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let secs = self.timeout.as_secs();
+        write!(f, "Timed out: tsmd sent nothing for {secs}s. ")?;
+        if self.long_running {
+            write!(
+                f,
+                "It may still be processing the request in the background; \
+                 re-running the command is safe and continues from what is already done.\n\
+                 If this keeps happening (e.g. right after upgrading tsm), run `tsm restart`."
+            )
+        } else {
+            write!(
+                f,
+                "The daemon may be hung. Run `tsm restart` and try again."
+            )
+        }
+    }
+}
+
+impl std::error::Error for ResponseTimeout {}
+
 // ─── Client helpers ───────────────────────────────────────────────
 
 /// Send a request to the daemon and wait for a response.
 pub fn send_request(socket: &Path, req: &DaemonRequest) -> Result<DaemonResponse> {
+    send_request_with_progress(socket, req, &mut |_| {})
+}
+
+/// [`send_request`], calling `on_heartbeat` for each heartbeat received.
+pub fn send_request_with_progress(
+    socket: &Path,
+    req: &DaemonRequest,
+    on_heartbeat: &mut dyn FnMut(&Heartbeat),
+) -> Result<DaemonResponse> {
     let mut stream =
         UnixStream::connect(socket).context("Failed to connect to tsmd. Is it running?")?;
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(300)))?;
-
-    let req_bytes = serde_json::to_vec(req)?;
-    write_message(&mut stream, &req_bytes)?;
-
-    let resp_bytes = read_message(&mut stream)?;
-    let resp: DaemonResponse = serde_json::from_slice(&resp_bytes)?;
-    Ok(resp)
+    exchange(&mut stream, req, RESPONSE_TIMEOUT, on_heartbeat)
 }
 
 /// Try to send a request to the daemon, with transparent fallback.
@@ -177,28 +238,52 @@ pub fn send_request(socket: &Path, req: &DaemonRequest) -> Result<DaemonResponse
 /// Returns `Some(Ok(resp))` on successful communication.
 /// Returns `Some(Err(e))` on protocol-level errors.
 pub fn try_send_request(socket: &Path, req: &DaemonRequest) -> Option<Result<DaemonResponse>> {
+    try_send_request_with_progress(socket, req, &mut |_| {})
+}
+
+/// [`try_send_request`], calling `on_heartbeat` for each heartbeat received.
+pub fn try_send_request_with_progress(
+    socket: &Path,
+    req: &DaemonRequest,
+    on_heartbeat: &mut dyn FnMut(&Heartbeat),
+) -> Option<Result<DaemonResponse>> {
     if !socket.exists() {
         return None;
     }
-    let mut stream = match UnixStream::connect(socket) {
-        Ok(s) => s,
-        Err(_) => return None, // stale socket or connection refused
-    };
-    if let Err(e) = stream.set_read_timeout(Some(std::time::Duration::from_secs(300))) {
-        return Some(Err(anyhow::anyhow!(
-            "Failed to set socket read timeout: {e}"
-        )));
-    }
-    let req_bytes = match serde_json::to_vec(req) {
-        Ok(b) => b,
-        Err(e) => return Some(Err(e.into())),
-    };
-    if let Err(e) = write_message(&mut stream, &req_bytes) {
-        return Some(Err(e));
-    }
-    match read_message(&mut stream) {
-        Ok(resp_bytes) => Some(serde_json::from_slice(&resp_bytes).map_err(Into::into)),
-        Err(e) => Some(Err(e)),
+    // An error here is a stale socket or a refused connection.
+    let mut stream = UnixStream::connect(socket).ok()?;
+    Some(exchange(&mut stream, req, RESPONSE_TIMEOUT, on_heartbeat))
+}
+
+/// Write `req` and read frames until the final response arrives. `timeout`
+/// bounds the silence between frames, not the total duration.
+fn exchange(
+    stream: &mut UnixStream,
+    req: &DaemonRequest,
+    timeout: Duration,
+    on_heartbeat: &mut dyn FnMut(&Heartbeat),
+) -> Result<DaemonResponse> {
+    stream
+        .set_read_timeout(Some(timeout))
+        .context("Failed to set socket read timeout")?;
+    write_message(stream, &serde_json::to_vec(req)?)?;
+
+    loop {
+        let bytes = read_message(stream).map_err(|e| {
+            use std::io::ErrorKind::{TimedOut, WouldBlock};
+            match e.downcast_ref::<std::io::Error>().map(|io| io.kind()) {
+                Some(WouldBlock | TimedOut) => ResponseTimeout {
+                    timeout,
+                    long_running: !req.is_read_only(),
+                }
+                .into(),
+                _ => e,
+            }
+        })?;
+        match serde_json::from_slice(&bytes)? {
+            ServerFrame::Heartbeat { heartbeat } => on_heartbeat(&heartbeat),
+            ServerFrame::Response(resp) => return Ok(resp),
+        }
     }
 }
 
@@ -216,6 +301,48 @@ pub fn write_response(stream: &mut UnixStream, resp: &DaemonResponse) -> Result<
     let data = serde_json::to_vec(resp)?;
     write_message(stream, &data)?;
     Ok(())
+}
+
+/// Run `work` while sending the client a heartbeat every `interval`.
+///
+/// `work` receives a `(current, total)` callback whose latest value goes into
+/// the following heartbeats. All heartbeats are finished by the time this
+/// returns, so the caller can write the response without interleaving. An `Err`
+/// means a heartbeat could not be written (typically the client went away);
+/// `work` still ran to completion, but the stream is no longer usable.
+pub fn with_heartbeat<T>(
+    stream: &UnixStream,
+    interval: Duration,
+    work: impl FnOnce(&dyn Fn(usize, usize)) -> T,
+) -> Result<T> {
+    let started = Instant::now();
+    let progress = Mutex::new(None);
+    let progress = &progress;
+
+    std::thread::scope(|scope| {
+        // Dropping `stop` ends the heartbeats. That also happens when `work`
+        // panics, so a crashed request can never look alive forever.
+        let (stop, stopped) = channel::<()>();
+        let heartbeats = scope.spawn(move || -> Result<()> {
+            let mut writer = stream;
+            while stopped.recv_timeout(interval) == Err(RecvTimeoutError::Timeout) {
+                let heartbeat = Heartbeat {
+                    elapsed_secs: started.elapsed().as_secs(),
+                    progress: *progress.lock().unwrap_or_else(PoisonError::into_inner),
+                };
+                let frame = serde_json::to_vec(&ServerFrame::Heartbeat { heartbeat })?;
+                write_message(&mut writer, &frame).context("Failed to send heartbeat")?;
+            }
+            Ok(())
+        });
+
+        let result = work(&|current, total| {
+            *progress.lock().unwrap_or_else(PoisonError::into_inner) = Some((current, total));
+        });
+        drop(stop);
+        heartbeats.join().expect("heartbeat thread panicked")?;
+        Ok(result)
+    })
 }
 
 #[cfg(test)]
@@ -655,5 +782,109 @@ mod tests {
         }
         .is_read_only());
         assert!(!DaemonRequest::Reload.is_read_only());
+    }
+
+    // ── Heartbeats and timeouts ──────────────────────────────────────
+
+    const TEST_TIMEOUT: Duration = Duration::from_millis(400);
+    const TEST_INTERVAL: Duration = Duration::from_millis(40);
+
+    fn index_req() -> DaemonRequest {
+        DaemonRequest::Index { files: vec![] }
+    }
+
+    /// The reported failure: an index outlasting the read timeout must finish
+    /// without a client error, and report progress on the way.
+    #[test]
+    fn long_request_outlives_read_timeout_and_reports_progress() {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let daemon = std::thread::spawn(move || {
+            read_request(&mut server).unwrap();
+            let resp = with_heartbeat(&server, TEST_INTERVAL, |on_progress| {
+                on_progress(3, 10);
+                std::thread::sleep(TEST_TIMEOUT * 3);
+                DaemonResponse::success(serde_json::json!({"indexed": 10}))
+            })
+            .unwrap();
+            write_response(&mut server, &resp).unwrap();
+        });
+
+        let mut beats = Vec::new();
+        let resp = exchange(&mut client, &index_req(), TEST_TIMEOUT, &mut |b| {
+            beats.push(*b)
+        })
+        .unwrap();
+
+        assert_eq!(resp.payload.unwrap()["indexed"], 10);
+        assert_eq!(beats.last().unwrap().progress, Some((3, 10)));
+        daemon.join().unwrap();
+    }
+
+    #[test]
+    fn silent_daemon_times_out_with_actionable_message() {
+        let (mut client, _server) = UnixStream::pair().unwrap();
+        let err = exchange(&mut client, &index_req(), TEST_TIMEOUT, &mut |_| {}).unwrap_err();
+        assert!(err.is::<ResponseTimeout>());
+        let msg = err.to_string();
+        assert!(msg.contains("Timed out"), "{msg}");
+        assert!(msg.contains("still be processing"), "{msg}");
+        assert!(msg.contains("re-running"), "{msg}");
+        assert!(!msg.contains("os error"), "{msg}");
+    }
+
+    #[test]
+    fn short_request_still_detects_unresponsive_daemon() {
+        let (mut client, _server) = UnixStream::pair().unwrap();
+        let err =
+            exchange(&mut client, &DaemonRequest::Ping, TEST_TIMEOUT, &mut |_| {}).unwrap_err();
+        assert!(err.is::<ResponseTimeout>());
+        let msg = err.to_string();
+        assert!(msg.contains("may be hung"), "{msg}");
+        assert!(!msg.contains("still be processing"), "{msg}");
+    }
+
+    #[test]
+    fn closed_connection_is_not_reported_as_timeout() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let daemon = std::thread::spawn(move || {
+            let mut server = server;
+            read_request(&mut server).unwrap();
+        });
+        let err = exchange(&mut client, &index_req(), TEST_TIMEOUT, &mut |_| {}).unwrap_err();
+        assert!(!err.is::<ResponseTimeout>());
+        daemon.join().unwrap();
+    }
+
+    #[test]
+    fn fast_request_sends_no_heartbeat() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        assert_eq!(
+            with_heartbeat(&server, HEARTBEAT_INTERVAL, |_| 7).unwrap(),
+            7
+        );
+        drop(server);
+        assert!(read_message(&mut client).is_err(), "expected plain EOF");
+    }
+
+    #[test]
+    fn heartbeat_to_departed_client_fails_after_work_completes() {
+        let (client, server) = UnixStream::pair().unwrap();
+        drop(client);
+        let mut done = false;
+        let result = with_heartbeat(&server, TEST_INTERVAL, |_| {
+            std::thread::sleep(TEST_INTERVAL * 5);
+            done = true;
+        });
+        assert!(result.is_err());
+        assert!(done);
+    }
+
+    #[test]
+    fn heartbeats_stop_when_work_panics() {
+        let (_client, server) = UnixStream::pair().unwrap();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_heartbeat::<()>(&server, TEST_INTERVAL, |_| panic!("boom"))
+        }));
+        assert!(outcome.is_err());
     }
 }

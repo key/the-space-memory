@@ -454,6 +454,10 @@ A change is merge-ready when **all** of the following hold:
   match. Adding a new request variant without classifying it causes a compile error.
   Reads run on the `query_only` reader pool (sized by `reader_pool_size`, default CPU cores);
   writes serialize on the single writer. `busy_timeout` (5 000 ms) is set on all connections.
+- **Client read timeout bounds silence, not duration** — the CLI gives up after 300 s without a
+  frame. For write requests the daemon sends heartbeats (`with_heartbeat`, with index progress)
+  ahead of the final response, so they can run indefinitely. Read requests send none, so an
+  unresponsive daemon is still detected.
 - **Write fairness / reindex preemption** — reindex and backfill yield the writer to a pending
   `Index` request (`yield_to_pending_writes`) so a file or interactive index preempts an
   in-progress reindex within one batch. The FTS reindex batch size is `reindex_fts_batch_size`
