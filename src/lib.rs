@@ -15,6 +15,7 @@ pub mod db;
 pub mod doc_links;
 pub mod embedder;
 pub mod entity;
+pub mod fetch;
 pub mod frontmatter;
 pub mod indexer;
 pub mod ipc;

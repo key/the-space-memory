@@ -95,6 +95,7 @@ src/
 ├── frontmatter.rs       — YAML frontmatter parser
 ├── tokenizer.rs         — Morphological analysis via lindera (with user dictionary)
 ├── entity.rs            — Entity graph (link inference)
+├── fetch.rs             — `tsm setup` downloads (model, WordNet) + recovery hints; trusts SSL_CERT_FILE / system CAs
 ├── classifier.rs        — Query classification (entity extraction)
 ├── doc_links.rs         — Inter-document link analysis
 ├── synonyms.rs          — Synonym expansion, WordNet import, user CSV export/import

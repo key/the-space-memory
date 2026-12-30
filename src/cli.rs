@@ -6,6 +6,7 @@ use anyhow::Context;
 use crate::config;
 use crate::db;
 use crate::embedder;
+use crate::fetch::{self, RURI_MODEL_ID, WORDNET_URL, WORDNET_VERSION};
 use crate::indexer;
 use crate::manifest;
 use crate::placement;
@@ -704,13 +705,6 @@ pub fn cmd_synonym_import(file: Option<&Path>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// HuggingFace model id for the embedding model.
-const RURI_MODEL_ID: &str = "cl-nagoya/ruri-v3-30m";
-/// WordNet release version mirrored into the cache as `sources/wnjpn-<ver>.db`.
-const WORDNET_VERSION: &str = "v1.1";
-/// Upstream WordNet archive URL.
-const WORDNET_URL: &str = "https://github.com/bond-lab/wnja/releases/download/v1.1/wnjpn.db.gz";
-
 /// `tsm setup`: populate the machine-wide cache (`$cache_dir`) only.
 ///
 /// Fetches the ruri model (HuggingFace Hub) and the Japanese WordNet DB, places
@@ -724,10 +718,10 @@ pub fn cmd_setup(link_mode_override: Option<config::LinkMode>) -> anyhow::Result
     std::fs::create_dir_all(&cache_dir)?;
     std::fs::create_dir_all(config::cache_sources_dir())?;
 
-    let snapshot_dir = fetch_ruri_snapshot()?;
+    let snapshot_dir = fetch::fetch_ruri_snapshot()?;
 
     let sources_path = config::cache_sources_dir().join(format!("wnjpn-{WORDNET_VERSION}.db"));
-    ensure_wordnet_source(&sources_path)?;
+    fetch::ensure_wordnet_source(&sources_path)?;
 
     write_cache_layout(&cache_dir, &snapshot_dir, &sources_path, mode)?;
 
@@ -735,50 +729,6 @@ pub fn cmd_setup(link_mode_override: Option<config::LinkMode>) -> anyhow::Result
         "Setup complete ({mode} mode) at {}. Run `tsm init` in your workspace to finish.",
         cache_dir.display()
     );
-    Ok(())
-}
-
-/// Ensure the ruri model snapshot is present in the HuggingFace cache and return
-/// its snapshot directory. Network-touching; covered by E2E, not unit tests.
-fn fetch_ruri_snapshot() -> anyhow::Result<PathBuf> {
-    let api = hf_hub::api::sync::Api::new()?;
-    let repo = api.repo(hf_hub::Repo::new(
-        RURI_MODEL_ID.to_string(),
-        hf_hub::RepoType::Model,
-    ));
-    // Pull every required file so the snapshot dir is complete, then derive the
-    // snapshot directory from one of them.
-    let mut last: Option<PathBuf> = None;
-    for file in config::MODEL_FILES {
-        last = Some(repo.get(file)?);
-    }
-    let any_path = last.context("MODEL_FILES is empty")?;
-    let snapshot_dir = any_path
-        .parent()
-        .context("model file has no parent snapshot dir")?
-        .to_path_buf();
-    Ok(snapshot_dir)
-}
-
-/// Download + decompress the WordNet DB into `sources_path` if it is missing.
-/// Network-touching; covered by E2E. Uses tmp + rename for atomicity.
-fn ensure_wordnet_source(sources_path: &Path) -> anyhow::Result<()> {
-    if sources_path.is_file() {
-        return Ok(());
-    }
-    println!("Downloading WordNet DB from {WORDNET_URL}...");
-    let resp = ureq::get(WORDNET_URL).call()?;
-    let mut gz_data = Vec::new();
-    resp.into_body().as_reader().read_to_end(&mut gz_data)?;
-    let mut decoder = flate2::read::GzDecoder::new(&gz_data[..]);
-    let parent = sources_path
-        .parent()
-        .context("sources_path has no parent")?;
-    std::fs::create_dir_all(parent)?;
-    let tmp_path = sources_path.with_extension("db.tmp");
-    let mut out = std::fs::File::create(&tmp_path)?;
-    std::io::copy(&mut decoder, &mut out)?;
-    std::fs::rename(&tmp_path, sources_path)?;
     Ok(())
 }
 
@@ -1112,6 +1062,17 @@ fn system_cache_section() -> DoctorSection {
 fn manifest_items(cache_dir: &Path) -> Vec<CheckItem> {
     let manifest_path = config::cache_manifest_path();
     if !manifest_path.exists() {
+        // Files installed by hand have no manifest, and nothing is wrong with them.
+        if config::cache_models_dir_complete().is_some()
+            && config::cache_wordnet_db_path().is_file()
+        {
+            return vec![CheckItem {
+                status: CheckStatus::Ok,
+                message: "manifest.json: none (resources placed manually, sizes not checked)"
+                    .to_string(),
+                hint: None,
+            }];
+        }
         return vec![CheckItem {
             status: CheckStatus::Warning,
             message: "manifest.json: not found".to_string(),
@@ -3249,6 +3210,38 @@ mod tests {
         let mf = item(&section, "manifest.json");
         assert_eq!(mf.status, CheckStatus::Warning);
         assert!(mf.message.contains("not found"));
+
+        std::env::remove_var("TSM_CACHE_DIR");
+        config::reload();
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_doctor_cache_section_accepts_manual_placement_without_manifest() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::env::set_var("TSM_CACHE_DIR", tmp.path());
+        config::reload();
+        let model_dir = config::cache_models_dir();
+        std::fs::create_dir_all(&model_dir).unwrap();
+        for f in config::MODEL_FILES {
+            std::fs::write(model_dir.join(f), "model").unwrap();
+        }
+        std::fs::write(config::cache_wordnet_db_path(), "db").unwrap();
+
+        let complete = system_cache_section();
+        // An incomplete model directory must still warn.
+        std::fs::remove_file(model_dir.join(config::MODEL_FILES[0])).unwrap();
+        let incomplete = system_cache_section();
+
+        assert!(
+            complete.items.iter().all(|i| i.status == CheckStatus::Ok),
+            "{:?}",
+            complete.items
+        );
+        assert_eq!(
+            item(&incomplete, "manifest.json").status,
+            CheckStatus::Warning
+        );
 
         std::env::remove_var("TSM_CACHE_DIR");
         config::reload();
