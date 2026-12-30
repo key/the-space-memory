@@ -10,12 +10,80 @@
 //! a writer; everything those don't cover (response validation, JSON, parse
 //! errors) is writer-based here.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
+use std::path::Path;
 
 use anyhow::Result;
 
 use crate::cli;
-use crate::daemon_protocol::DaemonResponse;
+use crate::daemon_protocol::{
+    send_request_with_progress, DaemonRequest, DaemonResponse, Heartbeat,
+};
+
+/// Seconds between progress lines when stderr is not a terminal.
+const PROGRESS_LINE_INTERVAL_SECS: u64 = 30;
+
+/// Shows daemon heartbeats: one line redrawn in place on a terminal, an
+/// occasional plain line otherwise (hooks, CI logs).
+struct ProgressPrinter<W: Write> {
+    w: W,
+    is_terminal: bool,
+    next_line_at: u64,
+    drawn: bool,
+}
+
+impl<W: Write> ProgressPrinter<W> {
+    fn new(w: W, is_terminal: bool) -> Self {
+        Self {
+            w,
+            is_terminal,
+            next_line_at: 0,
+            drawn: false,
+        }
+    }
+
+    // Write errors are ignored: failing to draw progress must not abort a
+    // request the daemon is still working on.
+    fn show(&mut self, beat: &Heartbeat) {
+        let secs = beat.elapsed_secs;
+        let text = match beat.progress {
+            Some((current, total)) => format!("Indexing {current}/{total} files ({secs}s elapsed)"),
+            None => format!("Still working ({secs}s elapsed)"),
+        };
+        if self.is_terminal {
+            let _ = write!(self.w, "\r\x1b[K{text}");
+            let _ = self.w.flush();
+            self.drawn = true;
+        } else if secs >= self.next_line_at {
+            let _ = writeln!(self.w, "{text}");
+            self.next_line_at = secs + PROGRESS_LINE_INTERVAL_SECS;
+        }
+    }
+
+    /// Clear the in-place line so the command's result starts clean.
+    fn finish(&mut self) {
+        if self.drawn {
+            let _ = write!(self.w, "\r\x1b[K");
+            let _ = self.w.flush();
+        }
+    }
+}
+
+/// Run `send` with a heartbeat callback that shows progress on stderr, keeping
+/// stdout for the command's result.
+pub fn with_progress<T>(send: impl FnOnce(&mut dyn FnMut(&Heartbeat)) -> T) -> T {
+    let stderr = std::io::stderr();
+    let is_terminal = stderr.is_terminal();
+    let mut printer = ProgressPrinter::new(stderr, is_terminal);
+    let result = send(&mut |beat| printer.show(beat));
+    printer.finish();
+    result
+}
+
+/// [`send_request_with_progress`] showing its progress on stderr.
+pub fn send_with_progress(socket: &Path, req: &DaemonRequest) -> Result<DaemonResponse> {
+    with_progress(|on_heartbeat| send_request_with_progress(socket, req, on_heartbeat))
+}
 
 /// Bail with the daemon's error message when a response is not `ok`.
 fn check_resp(resp: &DaemonResponse) -> Result<()> {
@@ -427,5 +495,58 @@ mod tests {
         let mut buf = Vec::new();
         render_import_wordnet(&mut buf, DaemonResponse::success_empty()).unwrap();
         assert!(s(&buf).is_empty());
+    }
+
+    fn beat(elapsed_secs: u64, progress: Option<(usize, usize)>) -> Heartbeat {
+        Heartbeat {
+            elapsed_secs,
+            progress,
+        }
+    }
+
+    #[test]
+    fn progress_on_terminal_redraws_one_line_and_clears_it() {
+        let mut out = Vec::new();
+        let mut printer = ProgressPrinter::new(&mut out, true);
+        printer.show(&beat(2, None));
+        printer.show(&beat(4, Some((3, 10))));
+        printer.finish();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "\r\x1b[KStill working (2s elapsed)\
+             \r\x1b[KIndexing 3/10 files (4s elapsed)\r\x1b[K"
+        );
+    }
+
+    #[test]
+    fn progress_off_terminal_prints_throttled_plain_lines() {
+        let mut out = Vec::new();
+        let mut printer = ProgressPrinter::new(&mut out, false);
+        for secs in [2, 4, 30, 32] {
+            printer.show(&beat(secs, Some((secs as usize, 99))));
+        }
+        printer.finish();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "Indexing 2/99 files (2s elapsed)\nIndexing 32/99 files (32s elapsed)\n"
+        );
+    }
+
+    #[test]
+    fn send_with_progress_surfaces_connection_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = send_with_progress(&dir.path().join("none.sock"), &DaemonRequest::Ping);
+        assert!(err.unwrap_err().to_string().contains("Is it running?"));
+    }
+
+    #[test]
+    fn with_progress_returns_the_senders_result() {
+        assert_eq!(
+            with_progress(|on_beat| {
+                on_beat(&beat(2, None));
+                42
+            }),
+            42
+        );
     }
 }

@@ -349,6 +349,12 @@ Each path is resolved relative to the project root.
 
 Index updates are incremental: only changed chunks are re-indexed.
 
+While the daemon works, progress (files processed / total, elapsed time) is
+shown on stderr: redrawn in place on a terminal, one line about every 30 seconds
+otherwise. There is no limit on the total run time. The command gives up only
+after hearing nothing from the daemon for 300 seconds; re-running it is safe,
+because files already indexed are skipped.
+
 **Flags:**
 
 | Flag | Description |

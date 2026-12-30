@@ -9,7 +9,7 @@ use the_space_memory::config;
 use the_space_memory::daemon;
 use the_space_memory::daemon_lock;
 use the_space_memory::daemon_protocol::{
-    read_request, write_response, DaemonRequest, DaemonResponse,
+    read_request, with_heartbeat, write_response, DaemonRequest, DaemonResponse, HEARTBEAT_INTERVAL,
 };
 use the_space_memory::db;
 use the_space_memory::ipc::accept_blocking;
@@ -566,13 +566,24 @@ fn handle_client(
         let conn = read_pool.checkout();
         daemon::handle_request(&conn, req, project_root, &SHUTDOWN)
     } else {
-        // Mark a write pending BEFORE locking so reindex/backfill yields the
-        // writer to us within one batch (mirror of the retired search yield).
-        let _pending = backfill_logic::PendingWriteGuard::new(writes_pending);
-        let conn = conn
-            .lock()
-            .map_err(|e| anyhow::anyhow!("DB lock poisoned: {e}"))?;
-        daemon::handle_request(&conn, req, project_root, &SHUTDOWN)
+        // Writes can outlast the client's read timeout, both while waiting for
+        // the writer and while running, so heartbeats cover the two. The lock is
+        // released inside the closure: a stalled client never holds the writer.
+        with_heartbeat(stream, HEARTBEAT_INTERVAL, |on_progress| {
+            // Mark a write pending BEFORE locking so reindex/backfill yields the
+            // writer to us within one batch (mirror of the retired search yield).
+            let _pending = backfill_logic::PendingWriteGuard::new(writes_pending);
+            let conn = conn
+                .lock()
+                .map_err(|e| anyhow::anyhow!("DB lock poisoned: {e}"))?;
+            anyhow::Ok(daemon::handle_request_with_progress(
+                &conn,
+                req,
+                project_root,
+                &SHUTDOWN,
+                on_progress,
+            ))
+        })??
     };
     write_response(stream, &resp)?;
 

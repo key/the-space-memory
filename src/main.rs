@@ -497,8 +497,12 @@ fn send_to_daemon(req: &DaemonRequest) -> anyhow::Result<DaemonResponse> {
     let socket = config::daemon_socket_path();
 
     // First attempt
-    match daemon_protocol::try_send_request(&socket, req) {
+    let first =
+        render::with_progress(|p| daemon_protocol::try_send_request_with_progress(&socket, req, p));
+    match first {
         Some(Ok(resp)) => return Ok(resp),
+        // Already says what to do; stopping the daemon would discard its work.
+        Some(Err(e)) if e.is::<daemon_protocol::ResponseTimeout>() => return Err(e),
         Some(Err(e)) => {
             anyhow::bail!("Daemon communication error: {e}\nRun `tsm stop` and retry.")
         }
@@ -509,7 +513,7 @@ fn send_to_daemon(req: &DaemonRequest) -> anyhow::Result<DaemonResponse> {
     cmd_start(false, false)?;
 
     // Retry after start
-    daemon_protocol::send_request(&socket, req)
+    render::send_with_progress(&socket, req)
 }
 
 /// Guard: error if the daemon is running (for commands that can't coexist).
