@@ -24,7 +24,6 @@ candle-nn = "0.11"
 candle-transformers = "0.11"
 hf-hub = { version = "0.5", default-features = false, features = [
   "tokio",
-  "ureq",
   "rustls-tls",
 ] }
 sqlite-vec = "0.1.9"
@@ -46,11 +45,19 @@ log = "0.4"
 flexi_logger = { version = "0.31", features = ["colors"] }
 notify = "8"
 ignore = "0.4"
-ureq = "3"
+# Same reqwest major as hf-hub on purpose: `rustls-tls-native-roots` is unified
+# into hf-hub's client too, so both honor SSL_CERT_FILE / SSL_CERT_DIR and the
+# system certificate store.
+reqwest = { version = "0.12", default-features = false, features = [
+  "rustls-tls-native-roots",
+] }
+tokio = { version = "1", features = ["rt"] }
 flate2 = "1"
 tempfile = "3"
 
 [dev-dependencies]
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serial_test = "4"
 criterion = { version = "0.8", default-features = false }
 proc-macro2 = { version = "1.0.106", features = ["span-locations"] }

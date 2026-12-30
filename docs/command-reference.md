@@ -206,6 +206,19 @@ Wiring the cache into a workspace `.tsm/` and importing WordNet synonyms
 into the workspace DB are `tsm init`'s job. After running `tsm setup` for
 the first time, run `tsm init` in your workspace to finish.
 
+**Behind a proxy:** downloads honor `HTTPS_PROXY` / `NO_PROXY` and trust CA
+certificates from `SSL_CERT_FILE` / `SSL_CERT_DIR`, or from the system store
+when neither is set. If a download still fails, install the files by hand and
+run `tsm init`:
+
+- `config.json`, `tokenizer.json`, and `model.safetensors` from
+  <https://huggingface.co/cl-nagoya/ruri-v3-30m> into
+  `$cache_dir/models/ruri-v3-30m/`
+- the decompressed `wnjpn.db.gz` as `$cache_dir/wnjpn.db`
+
+Hand-placed files have no `manifest.json`; `tsm doctor` accepts that as long as
+all of them are present.
+
 **Flags:**
 
 | Flag | Description |

@@ -59,6 +59,8 @@ variables. They have no `tsm.toml` equivalent.
 | `RUST_LOG` | `info` | Log level / filter spec (parsed by the logger) |
 | `NO_COLOR` | _(unset)_ | When set, disables colored terminal output |
 | `HF_HUB_CACHE` | `{XDG_CACHE_HOME}/tsm/models` | Hugging Face Hub model cache. `tsm setup` sets this automatically if unset; override to redirect the cache |
+| `SSL_CERT_FILE`, `SSL_CERT_DIR` | _(system certificate store)_ | CA certificates (PEM) that `tsm setup` trusts for downloads, in addition to the bundled Mozilla roots. Set them behind a proxy that inspects HTTPS |
+| `HTTPS_PROXY`, `NO_PROXY` | _(unset)_ | Proxy settings used by `tsm setup` downloads |
 | `XDG_CACHE_HOME` | `$HOME/.cache` | Fallback input for the `TSM_CACHE_DIR` default (XDG Base Directory convention) |
 | `HOME` | _(OS-provided)_ | Fallback input for the `TSM_CACHE_DIR` default when `XDG_CACHE_HOME` is unset |
 

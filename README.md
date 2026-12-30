@@ -95,7 +95,10 @@ tsm search -q "query" --path notes/
 ```
 
 `tsm setup` sets `HF_HUB_CACHE` automatically; override it to redirect the
-Hugging Face model cache.
+Hugging Face model cache. Behind a proxy that inspects HTTPS, set
+`SSL_CERT_FILE` to its CA certificate; see
+[tsm setup](docs/command-reference.md#tsm-setup) for details and manual
+installation.
 
 `tsm setup` populates a machine-wide cache (`~/.cache/tsm`) once per machine;
 `tsm init` then materializes the model and WordNet DB into the workspace's

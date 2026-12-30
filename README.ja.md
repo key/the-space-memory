@@ -86,7 +86,9 @@ tsm search -q "クエリ" --path notes/
 ```
 
 `tsm setup` は `HF_HUB_CACHE` を自動設定する。Hugging Face のモデルキャッシュを
-別の場所に向けたい場合は明示的に上書きする。
+別の場所に向けたい場合は明示的に上書きする。HTTPS を検査するプロキシの内側では
+`SSL_CERT_FILE` にその CA 証明書を指定する。詳細と手動配置の手順は
+[tsm setup](docs/command-reference.md#tsm-setup) を参照。
 
 `tsm setup` はマシン共有のキャッシュ（`~/.cache/tsm`）をマシンごとに 1 回だけ
 構築し、`tsm init` がそのモデルと WordNet DB をワークスペースの `.tsm/` に
