@@ -494,8 +494,8 @@ pub fn cmd_vector_fill(batch_size: usize) -> anyhow::Result<()> {
     // Delegate to tsmd if running
     let sock = config::daemon_socket_path();
     if sock.exists() {
-        use crate::daemon_protocol::{send_request, DaemonRequest};
-        let resp = send_request(&sock, &DaemonRequest::VectorFill { batch_size })?;
+        use crate::{daemon_protocol::DaemonRequest, render::send_with_progress};
+        let resp = send_with_progress(&sock, &DaemonRequest::VectorFill { batch_size })?;
         if !resp.ok {
             anyhow::bail!("{}", resp.error.unwrap_or_default());
         }

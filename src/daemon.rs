@@ -69,6 +69,18 @@ pub fn handle_request(
     project_root: &Path,
     shutdown_flag: &AtomicBool,
 ) -> DaemonResponse {
+    handle_request_with_progress(conn, req, project_root, shutdown_flag, &|_, _| {})
+}
+
+/// [`handle_request`], calling `on_progress(current, total)` per file while an
+/// `Index` request runs.
+pub fn handle_request_with_progress(
+    conn: &Connection,
+    req: DaemonRequest,
+    project_root: &Path,
+    shutdown_flag: &AtomicBool,
+    on_progress: &dyn Fn(usize, usize),
+) -> DaemonResponse {
     match req {
         DaemonRequest::Ping => DaemonResponse::success_empty(),
 
@@ -158,7 +170,13 @@ pub fn handle_request(
                 }
                 joined
             };
-            match cli::run_index(conn, &file_paths, project_root, &walker) {
+            match crate::indexer::index_all_with_progress(
+                conn,
+                &file_paths,
+                project_root,
+                &walker,
+                Some(&|current, total, _| on_progress(current, total)),
+            ) {
                 Ok(stats) => DaemonResponse::success(serde_json::json!({
                     "indexed": stats.indexed,
                     "skipped": stats.skipped,
@@ -450,6 +468,27 @@ mod tests {
         assert!(resp.ok);
         let payload = resp.payload.unwrap();
         assert_eq!(payload["indexed"], 1);
+    }
+
+    #[test]
+    fn test_index_reports_progress_per_file() {
+        let (conn, dir) = setup();
+        std::fs::write(dir.path().join("a.md"), "# A\n\nbody").unwrap();
+        std::fs::write(dir.path().join("b.md"), "# B\n\nbody").unwrap();
+        let seen = std::cell::RefCell::new(Vec::new());
+
+        let resp = handle_request_with_progress(
+            &conn,
+            DaemonRequest::Index {
+                files: vec!["a.md".into(), "b.md".into()],
+            },
+            dir.path(),
+            &AtomicBool::new(false),
+            &|current, total| seen.borrow_mut().push((current, total)),
+        );
+
+        assert!(resp.ok);
+        assert_eq!(*seen.borrow(), vec![(1, 2), (2, 2)]);
     }
 
     /// Caller-supplied files that match `.tsmignore` must be dropped before
