@@ -162,8 +162,10 @@ TODAY=$(date +%Y-%m-%d)
 ONE_YEAR_AGO=$(date -d '1 year ago' +%Y-%m-%d)
 THREE_MONTHS_AGO=$(date -d '3 months ago' +%Y-%m-%d)
 THREE_MONTHS_AGO_START=$(date -d '3 months ago' +%Y-%m-01)
-# Exclusive upper bound: first day of (3 months ago + 1 month)
-THREE_MONTHS_AGO_END=$(date -d '2 months ago' +%Y-%m-01)
+# Exclusive upper bound: first day of the month after START. Derived from START
+# because '2 months ago' overflows short months (Dec 31 -> "Oct 31", while
+# '3 months ago' -> "Sep 31" = Oct 1), which would leave an empty window.
+THREE_MONTHS_AGO_END=$(date -d "$THREE_MONTHS_AGO_START +1 month" +%Y-%m-%d)
 
 log "TSM_STATE_DIR=$TSM_STATE_DIR"
 log "TSM_PROJECT_DIR=$TSM_PROJECT_DIR"
